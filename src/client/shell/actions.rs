@@ -817,6 +817,17 @@ impl ClientShellState {
                 self.complete_copy_operation(session_generation, continue_queue, &mut outcome);
                 return (repaint || outcome.repaint, outcome.actions);
             }
+            // felarrof: this is custom felarof code
+            PendingEndpointKind::CopyCommentSelection { pane_id } => {
+                return self.complete_copy_comment_selection(pane_id, result);
+            }
+            // felarrof: this is custom felarof code
+            PendingEndpointKind::CopyCommentCapture { pane_id } => {
+                return (
+                    self.complete_copy_comment_capture(&pane_id, result),
+                    Vec::new(),
+                );
+            }
             PendingEndpointKind::ReloadConfig => {
                 let repaint = match result {
                     Ok(crate::api::schema::ResponseResult::ConfigReload { .. }) => false,

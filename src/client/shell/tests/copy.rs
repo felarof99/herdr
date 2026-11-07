@@ -2305,3 +2305,174 @@ fn copy_mode_repeat_during_projection_gap_stays_active() {
         );
     }
 }
+
+// felarrof: this is custom felarof code
+fn copy_comment_state() -> ClientShellState {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    let mut pane_surface = surface();
+    pane_surface.panes[0].scroll = Some(crate::protocol::PaneSurfaceScrollMetrics {
+        offset_from_bottom: 0,
+        max_offset_from_bottom: 0,
+        viewport_rows: 2,
+    });
+    state.set_pane_surface(pane_surface);
+    state.compose(106, 20).expect("composed frame");
+    state.handle_input_bytes(b"\x02[");
+    assert_eq!(state.mode, ClientShellMode::Copy);
+    state
+}
+
+// felarrof: this is custom felarof code
+/// Presses `c` and answers the selection read, returning the plugin invoke.
+fn request_copy_comment(
+    state: &mut ClientShellState,
+    text: &str,
+) -> (String, crate::api::schema::PluginActionInvokeParams) {
+    let read = state.handle_input_bytes(b"c");
+    let [ClientShellAction::Endpoint { request, .. }] = &read.actions[..] else {
+        panic!("comment capture should first read the selection");
+    };
+    let range = state.selection.as_ref().expect("selection").ordered_cells();
+    assert!(matches!(
+        &request.method,
+        crate::api::schema::Method::PaneSelectionRead(params)
+            if params.pane_id == "pane_1"
+                && params.content_revision.is_none()
+                && (params.anchor.row, params.anchor.col) == range.0
+                && (params.cursor.row, params.cursor.col) == range.1
+    ));
+    let (_, actions) = state.handle_endpoint_result(
+        "boot-1",
+        &request.id,
+        Ok(crate::api::schema::ResponseResult::PaneSelection {
+            pane_id: "pane_1".into(),
+            text: text.into(),
+        }),
+    );
+    let [ClientShellAction::Endpoint { request, .. }] = &actions[..] else {
+        panic!("selection text should invoke the comment plugin");
+    };
+    let crate::api::schema::Method::PluginActionInvoke(params) = &request.method else {
+        panic!("expected a plugin action invoke");
+    };
+    (request.id.clone(), params.clone())
+}
+
+// felarrof: this is custom felarof code
+#[test]
+fn copy_mode_c_sends_the_live_selection_to_the_comment_plugin() {
+    let mut state = copy_comment_state();
+    assert!(state.handle_input_bytes(b"c").actions.is_empty());
+    assert_eq!(state.mode, ClientShellMode::Copy);
+
+    state.handle_input_bytes(b"v");
+    state.handle_input_bytes(b"k");
+    let (invoke_id, params) = request_copy_comment(&mut state, "LIVE\nPA");
+    assert_eq!(params.plugin_id.as_deref(), Some("felarof.comments"));
+    assert_eq!(params.action_id, "capture");
+    let context = params.context.expect("invocation context");
+    assert_eq!(context.focused_pane_id.as_deref(), Some("pane_1"));
+    assert_eq!(context.selected_text.as_deref(), Some("LIVE\nPA"));
+    assert_eq!(context.invocation_source.as_deref(), Some("keybinding"));
+    assert!(state.selection.is_some());
+
+    state.handle_endpoint_result(
+        "boot-1",
+        &invoke_id,
+        Ok(crate::api::schema::ResponseResult::PluginActionInvoked {
+            action: crate::api::schema::PluginActionInfo {
+                plugin_id: "felarof.comments".into(),
+                action_id: "capture".into(),
+                title: "Capture selected comment".into(),
+                description: None,
+                contexts: vec![crate::api::schema::PluginActionContext::Selection],
+                command: vec!["felarof-comments".into(), "capture".into()],
+                platforms: None,
+            },
+            context,
+            log: crate::api::schema::PluginCommandLogInfo {
+                log_id: "log_1".into(),
+                plugin_id: "felarof.comments".into(),
+                action_id: Some("capture".into()),
+                event: None,
+                command: vec!["felarof-comments".into(), "capture".into()],
+                status: crate::api::schema::PluginCommandStatus::Running,
+                started_unix_ms: 0,
+                finished_unix_ms: None,
+                exit_code: None,
+                stdout: None,
+                stderr: None,
+                error: None,
+            },
+        }),
+    );
+    assert_eq!(state.mode, ClientShellMode::Copy);
+    assert!(state
+        .copy_mode
+        .as_ref()
+        .is_some_and(|copy_mode| copy_mode.selection.is_none()));
+    assert!(state.selection.is_none());
+}
+
+// felarrof: this is custom felarof code
+#[test]
+fn copy_mode_comment_failures_keep_the_selection_and_shift_c_yanks() {
+    let mut state = copy_comment_state();
+    state.handle_input_bytes(b"v");
+    state.handle_input_bytes(b"k");
+    let range = state.selection.as_ref().expect("selection").ordered_cells();
+
+    let read = state.handle_input_bytes(b"c");
+    let [ClientShellAction::Endpoint { request, .. }] = &read.actions[..] else {
+        panic!("comment capture should first read the selection");
+    };
+    let (_, actions) = state.handle_endpoint_result(
+        "boot-1",
+        &request.id,
+        Err(ClientShellEndpointError {
+            code: Some("selection_unavailable".into()),
+            message: "selection text is unavailable".into(),
+        }),
+    );
+    assert!(
+        actions.is_empty(),
+        "a failed read must not invoke the plugin"
+    );
+
+    let (invoke_id, _) = request_copy_comment(&mut state, "LIVE");
+    state.handle_endpoint_result(
+        "boot-1",
+        &invoke_id,
+        Err(ClientShellEndpointError {
+            code: Some("plugin_action_not_found".into()),
+            message: "plugin action not found".into(),
+        }),
+    );
+    assert!(state.visible_endpoint_notice.is_some());
+    assert_eq!(state.mode, ClientShellMode::Copy);
+    assert!(state
+        .copy_mode
+        .as_ref()
+        .is_some_and(|copy_mode| copy_mode.selection.is_some()));
+    assert_eq!(
+        state
+            .selection
+            .as_ref()
+            .map(crate::selection::Selection::ordered_cells),
+        Some(range)
+    );
+
+    let copied = state.handle_input_bytes(b"C");
+    assert!(copied.actions.iter().any(|action| matches!(
+        action,
+        ClientShellAction::Endpoint { request, .. }
+            if matches!(&request.method, crate::api::schema::Method::PaneSelectionRead(params)
+                if params.content_revision.is_none()
+                    && (params.anchor.row, params.anchor.col) == range.0
+                    && (params.cursor.row, params.cursor.col) == range.1)
+    )));
+    assert_eq!(state.mode, ClientShellMode::Terminal);
+    assert!(state.copy_mode.is_none());
+    assert!(state.selection.is_none());
+}

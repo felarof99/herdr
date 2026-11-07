@@ -539,7 +539,10 @@ impl ClientShellState {
                 | PendingEndpointKind::PaneLinkActivate { .. }
                 | PendingEndpointKind::PaneLinkResolve { .. }
                 | PendingEndpointKind::CopyMotion { .. }
-                | PendingEndpointKind::CopySearch { .. },
+                | PendingEndpointKind::CopySearch { .. }
+                // felarrof: this is custom felarof code
+                | PendingEndpointKind::CopyCommentSelection { .. }
+                | PendingEndpointKind::CopyCommentCapture { .. },
                 Err(_),
             ) => true,
         }

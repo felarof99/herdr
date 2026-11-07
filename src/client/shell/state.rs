@@ -674,6 +674,16 @@ pub(super) enum PendingEndpointKind {
         generation: u64,
         session_generation: u64,
     },
+    // felarrof: this is custom felarof code
+    /// Copy-mode `c`: reading the selected text for the comment plugin.
+    CopyCommentSelection {
+        pane_id: String,
+    },
+    // felarrof: this is custom felarof code
+    /// Copy-mode `c`: invoking the comment plugin with the selected text.
+    CopyCommentCapture {
+        pane_id: String,
+    },
 }
 
 pub(super) struct PendingEndpointRequest {

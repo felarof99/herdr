@@ -204,9 +204,16 @@ impl ClientShellState {
         };
         match command {
             'q' => self.exit_copy_mode(false, outcome),
-            'y' => {
+            // felarrof: this is custom felarof code
+            'y' | 'C' => {
                 if !self.defer_copy_until_search_result() {
                     self.exit_copy_mode(true, outcome);
+                }
+            }
+            // felarrof: this is custom felarof code
+            'c' => {
+                if !self.request_copy_comment_capture(outcome) {
+                    return;
                 }
             }
             'v' | ' ' => self.begin_copy_selection(false),
@@ -852,5 +859,147 @@ impl ClientShellState {
         );
         self.mode = ClientShellMode::Terminal;
         outcome.repaint = true;
+    }
+
+    // felarrof: this is custom felarof code
+    /// Copy-mode `c`: comment on the visible selection through the personal
+    /// `felarof.comments` plugin. The client owns only selection coordinates,
+    /// so this reads the text first; `complete_copy_comment_selection` then
+    /// invokes the plugin with it. Returns false when there is nothing to send.
+    fn request_copy_comment_capture(&mut self, outcome: &mut ClientShellInput) -> bool {
+        let Some(copy_mode) = self.copy_mode.as_ref() else {
+            return false;
+        };
+        let Some(selection) = self
+            .selection
+            .as_ref()
+            .filter(|selection| selection.is_visible() && selection.pane_id == copy_mode.pane_id)
+        else {
+            return false;
+        };
+        let pane_id = selection.pane_id.clone();
+        let (anchor, cursor) = selection.ordered_cells();
+        self.push_endpoint_method_with_kind(
+            crate::api::schema::Method::PaneSelectionRead(
+                crate::api::schema::PaneSelectionReadParams {
+                    pane_id: pane_id.clone(),
+                    anchor: crate::api::schema::PaneTextPoint {
+                        row: anchor.0,
+                        col: anchor.1,
+                    },
+                    cursor: crate::api::schema::PaneTextPoint {
+                        row: cursor.0,
+                        col: cursor.1,
+                    },
+                    // Like `y`, read the explicit selection from the live terminal.
+                    content_revision: None,
+                },
+            ),
+            PendingEndpointKind::CopyCommentSelection { pane_id },
+            outcome,
+        )
+    }
+
+    // felarrof: this is custom felarof code
+    pub(super) fn complete_copy_comment_selection(
+        &mut self,
+        pane_id: String,
+        result: Result<crate::api::schema::ResponseResult, ClientShellEndpointError>,
+    ) -> (bool, Vec<ClientShellAction>) {
+        match result {
+            Ok(crate::api::schema::ResponseResult::PaneSelection {
+                pane_id: returned_pane_id,
+                text,
+            }) if returned_pane_id == pane_id => {
+                let mut outcome = ClientShellInput::default();
+                self.push_endpoint_method_with_kind(
+                    crate::api::schema::Method::PluginActionInvoke(copy_comment_capture_params(
+                        &pane_id, text,
+                    )),
+                    PendingEndpointKind::CopyCommentCapture { pane_id },
+                    &mut outcome,
+                );
+                (outcome.repaint, outcome.actions)
+            }
+            Ok(_) => {
+                self.set_endpoint_error("endpoint returned an unexpected selection result");
+                (true, Vec::new())
+            }
+            // handle_endpoint_result already surfaced the error as a notice.
+            Err(_) => (true, Vec::new()),
+        }
+    }
+
+    // felarrof: this is custom felarof code
+    /// Clears the commented selection once the plugin starts, staying in copy
+    /// mode. On failure the selection stays so the capture can be retried.
+    pub(super) fn complete_copy_comment_capture(
+        &mut self,
+        pane_id: &str,
+        result: Result<crate::api::schema::ResponseResult, ClientShellEndpointError>,
+    ) -> bool {
+        match result {
+            Ok(crate::api::schema::ResponseResult::PluginActionInvoked { .. }) => {
+                let Some(copy_mode) = self
+                    .copy_mode
+                    .as_mut()
+                    .filter(|copy_mode| copy_mode.pane_id == pane_id)
+                else {
+                    return false;
+                };
+                copy_mode.selection = None;
+                if self
+                    .selection
+                    .as_ref()
+                    .is_some_and(|selection| selection.pane_id == pane_id)
+                {
+                    self.selection = None;
+                    self.stop_selection_autoscroll();
+                    self.selection_highlight_clear_deadline = None;
+                }
+                true
+            }
+            Ok(_) => {
+                self.set_endpoint_error("endpoint returned an unexpected plugin action result");
+                true
+            }
+            // handle_endpoint_result already surfaced the error as a notice.
+            Err(_) => true,
+        }
+    }
+}
+
+// felarrof: this is custom felarof code
+const COPY_COMMENT_PLUGIN_ID: &str = "felarof.comments";
+// felarrof: this is custom felarof code
+const COPY_COMMENT_ACTION_ID: &str = "capture";
+
+// felarrof: this is custom felarof code
+/// The plugin reads `focused_pane_id` and `selected_text` from
+/// `HERDR_PLUGIN_CONTEXT_JSON`; the server fills the remaining fields.
+fn copy_comment_capture_params(
+    pane_id: &str,
+    selected_text: String,
+) -> crate::api::schema::PluginActionInvokeParams {
+    crate::api::schema::PluginActionInvokeParams {
+        action_id: COPY_COMMENT_ACTION_ID.to_owned(),
+        plugin_id: Some(COPY_COMMENT_PLUGIN_ID.to_owned()),
+        context: Some(crate::api::schema::PluginInvocationContext {
+            workspace_id: None,
+            workspace_label: None,
+            workspace_cwd: None,
+            worktree: None,
+            tab_id: None,
+            tab_label: None,
+            focused_pane_id: Some(pane_id.to_owned()),
+            focused_pane_cwd: None,
+            focused_pane_agent: None,
+            focused_pane_status: None,
+            selected_text: Some(selected_text),
+            invocation_source: Some("keybinding".to_owned()),
+            correlation_id: None,
+            clicked_url: None,
+            link_handler_id: None,
+        }),
     }
 }
